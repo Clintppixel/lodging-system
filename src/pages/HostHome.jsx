@@ -35,6 +35,8 @@ function HostHome() {
   const [cardTab, setCardTab] = useState("today");
   const [hasListings, setHasListings] = useState(false);
   const [listings, setListings] = useState([]);
+  const [selectedCategory, setSelectedCategory] = useState('all');
+  const [reservationCategory, setReservationCategory] = useState('all');
   const [hostMessages, setHostMessages] = useState([]);
   const [selectedMessage, setSelectedMessage] = useState(null);
   const [bookingRecords, setBookingRecords] = useState([]);
@@ -201,16 +203,32 @@ function HostHome() {
     ? "You don't have any reservations"
     : "You don't have any upcoming reservations";
 
+  const isConfirmedBooking = (booking) => String(booking.status || '').toUpperCase() === 'CONFIRMED';
+
   const monthNames = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December"
   ];
 
+  const parseIsoDate = (value) => {
+    if (!value) return null;
+    const parsed = new Date(`${value}T00:00:00`);
+    return Number.isNaN(parsed.getTime()) ? null : parsed;
+  };
+
   const today = new Date();
   const [calendarMonth, setCalendarMonth] = useState(today.getMonth());
   const [calendarYear, setCalendarYear] = useState(today.getFullYear());
 
-  const calendarWeekdays = ["S", "M", "T", "W", "T", "F", "S"];
+  const calendarWeekdays = [
+    { key: "sun", label: "S" },
+    { key: "mon", label: "M" },
+    { key: "tue", label: "T" },
+    { key: "wed", label: "W" },
+    { key: "thu", label: "T" },
+    { key: "fri", label: "F" },
+    { key: "sat", label: "S" }
+  ];
 
   const getCalendarCells = (year, month) => {
     const firstDay = new Date(year, month, 1).getDay();
@@ -232,14 +250,105 @@ function HostHome() {
     return cells;
   };
 
+  const formatDateKey = (date) => {
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  };
+
   const calendarCells = getCalendarCells(calendarYear, calendarMonth);
 
-  const confirmedBookings = bookingRecords.filter((booking) => booking.status === "CONFIRMED");
-  const todayIso = new Date().toISOString().split("T")[0];
-  const todayBookings = confirmedBookings.filter((booking) => booking.checkInDate === todayIso);
-  const upcomingBookings = confirmedBookings.filter((booking) => !booking.checkInDate || booking.checkInDate > todayIso);
-  const displayedBookings = cardTab === "today" ? todayBookings : upcomingBookings;
+  const [hostBookedDates, setHostBookedDates] = useState(new Set());
+
+  useEffect(() => {
+    try {
+      const confirmed = bookingRecords.filter((b) => isConfirmedBooking(b));
+      const dates = new Set();
+      confirmed.forEach((b) => {
+        if (!b.checkInDate || !b.checkOutDate) return;
+        let cur = new Date(`${b.checkInDate}T00:00:00`);
+        const last = new Date(`${b.checkOutDate}T00:00:00`);
+        while (cur <= last) {
+          dates.add(formatDateKey(cur));
+          cur.setDate(cur.getDate() + 1);
+        }
+      });
+      setHostBookedDates(dates);
+    } catch (err) {
+      setHostBookedDates(new Set());
+    }
+  }, [bookingRecords]);
+
+  const normalizeBookingCategory = (booking) => {
+    const category = booking.listingCategory || booking.selectedType || booking.type || booking.category || "";
+    const normalized = category.toString().toLowerCase();
+
+    if (normalized.includes("experience")) return "Experience";
+    if (normalized.includes("service")) return "Service";
+    return "Home";
+  };
+
+  const getBookingsByCategory = (records, category) => (
+    records.filter((booking) => normalizeBookingCategory(booking) === category)
+  );
+
+  const confirmedBookings = bookingRecords.filter((booking) => isConfirmedBooking(booking));
+
+  const isBookingActiveToday = (booking) => {
+    const checkIn = parseIsoDate(booking.checkInDate);
+    const checkOut = parseIsoDate(booking.checkOutDate);
+    if (!checkIn || !checkOut) return false;
+    return checkIn <= today && today <= checkOut;
+  };
+
+  const todayBookings = confirmedBookings.filter((booking) => isBookingActiveToday(booking));
+  const upcomingBookings = confirmedBookings.filter((booking) => {
+    const checkIn = parseIsoDate(booking.checkInDate);
+    return checkIn ? checkIn > today : false;
+  });
+  const filteredTodayBookings = reservationCategory === 'all'
+    ? todayBookings
+    : todayBookings.filter((booking) => normalizeBookingCategory(booking) === reservationCategory);
+  const filteredUpcomingBookings = reservationCategory === 'all'
+    ? upcomingBookings
+    : upcomingBookings.filter((booking) => normalizeBookingCategory(booking) === reservationCategory);
+  const displayedBookings = cardTab === "today" ? filteredTodayBookings : filteredUpcomingBookings;
   const hasBookingCards = displayedBookings.length > 0;
+  const reservationCategories = [
+    { key: "Home", label: "Homes", icon: "fa-house", empty: "No home reservations today." },
+    { key: "Service", label: "Services", icon: "fa-bell-concierge", empty: "No service bookings today." },
+    { key: "Experience", label: "Experiences", icon: "fa-map-location-dot", empty: "No experience bookings today." }
+  ];
+  const visibleReservationCategories = reservationCategory === 'all'
+    ? reservationCategories
+    : reservationCategories.filter((category) => category.key === reservationCategory);
+
+  const renderReservationCard = (booking) => (
+    <article key={booking.id} className="host-reservation-card">
+      <div className="host-reservation-card-top">
+        <div>
+          <h3>{booking.listingTitle || "Reservation"}</h3>
+          <p>{booking.checkInDate || "No check-in"} to {booking.checkOutDate || "No check-out"}</p>
+        </div>
+        <span className="host-reservation-status">{booking.status || "CONFIRMED"}</span>
+      </div>
+      <div className="host-reservation-details">
+        <div>
+          <span>Guest</span>
+          <strong>{booking.guestName || "Guest"}</strong>
+          <small>{booking.guestEmail || "No email"}</small>
+          <small>{booking.phoneNumber || "No phone"}</small>
+        </div>
+        <div>
+          <span>Booking info</span>
+          <strong>PHP {Number(booking.amount || 0).toLocaleString()}</strong>
+          <small>ID: {booking.bookingId || booking.id}</small>
+          <small>Payment: {booking.paymentStatus || "Completed"}</small>
+        </div>
+      </div>
+    </article>
+  );
 
   const handlePrevMonth = () => {
     setCalendarMonth((currentMonth) => {
@@ -435,7 +544,7 @@ function HostHome() {
       <section className="host-home-center">
         <div style={{ display: 'flex', justifyContent: 'center', padding: '0 24px 16px', marginBottom: 12 }}>
           <div className="host-home-navrow">
-          {['Today', 'Calendar', 'Listings', 'Messages'].map((label) => {
+          {['Today', 'Calendar', 'Listings', 'Messages', 'Payments'].map((label) => {
             const isActive = label.toLowerCase() === navTab;
             return (
               <button
@@ -543,21 +652,26 @@ function HostHome() {
 
             <div className="host-calendar-grid host-calendar-weekdays">
               {calendarWeekdays.map((day) => (
-                <div key={day} className="host-calendar-weekday">
-                  {day}
+                <div key={day.key} className="host-calendar-weekday">
+                  {day.label}
                 </div>
               ))}
             </div>
 
             <div className="host-calendar-grid host-calendar-days">
-              {calendarCells.map((date, index) => (
-                <div
-                  key={index}
-                  className={date ? 'host-calendar-date' : 'host-calendar-date host-calendar-date-empty'}
-                >
-                  {date || ''}
-                </div>
-              ))}
+              {calendarCells.map((date, index) => {
+                const dateValue = date ? formatDateKey(new Date(calendarYear, calendarMonth, date)) : null;
+                const isBooked = dateValue ? hostBookedDates.has(dateValue) : false;
+                return (
+                  <div
+                    key={index}
+                    className={date ? 'host-calendar-date' : 'host-calendar-date host-calendar-date-empty'}
+                    style={isBooked ? { background: '#f3f4f6', color: '#9ca3af' } : undefined}
+                  >
+                    {date || ''}
+                  </div>
+                );
+              })}
             </div>
 
             <button
@@ -622,8 +736,19 @@ function HostHome() {
                     {publishSuccessMessage}
                   </div>
                 )}
+                <div style={{ marginBottom: 12, display: 'flex', gap: 8 }}>
+                  <button type="button" className={selectedCategory === 'all' ? 'host-category active' : 'host-category'} onClick={() => setSelectedCategory('all')}>All</button>
+                  <button type="button" className={selectedCategory === 'Home' ? 'host-category active' : 'host-category'} onClick={() => setSelectedCategory('Home')}>Homes</button>
+                  <button type="button" className={selectedCategory === 'Experience' ? 'host-category active' : 'host-category'} onClick={() => setSelectedCategory('Experience')}>Experiences</button>
+                  <button type="button" className={selectedCategory === 'Service' ? 'host-category active' : 'host-category'} onClick={() => setSelectedCategory('Service')}>Services</button>
+                </div>
+
                 <div className="draft-card-grid">
-                  {listings.map((listing) => (
+                  {listings.filter((listing) => {
+                    if (selectedCategory === 'all') return true;
+                    const t = listing.selectedType || listing.type || listing.listingType || listing.selectedCategory;
+                    return t === selectedCategory;
+                  }).map((listing) => (
                     <div
                       key={listing.id}
                       className="draft-card"
@@ -661,63 +786,138 @@ function HostHome() {
               </div>
             )}
           </div>
+        ) : navTab === 'payments' ? (
+          <div style={{ maxWidth: 1200, width: '100%', margin: '0 auto', padding: '0 24px' }}>
+            <div style={{ marginBottom: 32 }}>
+              <h1 style={{ margin: 0, fontSize: 32, color: '#1f4729' }}>💰 Payments & Earnings</h1>
+              <p style={{ marginTop: 8, color: '#6b7769' }}>Track your earnings from confirmed bookings</p>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 20, marginBottom: 40 }}>
+              <div style={{ background: '#fff', padding: 24, borderRadius: 16, boxShadow: '0 4px 12px rgba(0,0,0,0.08)', border: '1px solid #e5e8df' }}>
+                <div style={{ color: '#6b7769', fontSize: 13, marginBottom: 8 }}>Total Earnings</div>
+                <div style={{ fontSize: 28, fontWeight: 800, color: '#047857' }}>
+                  PHP {bookingRecords.filter(isConfirmedBooking).reduce((sum, b) => sum + (Number(b.amount) || 0), 0).toLocaleString()}
+                </div>
+              </div>
+              <div style={{ background: '#fff', padding: 24, borderRadius: 16, boxShadow: '0 4px 12px rgba(0,0,0,0.08)', border: '1px solid #e5e8df' }}>
+                <div style={{ color: '#6b7769', fontSize: 13, marginBottom: 8 }}>Pending Payouts</div>
+                <div style={{ fontSize: 28, fontWeight: 800, color: '#b45309' }}>
+                  PHP {bookingRecords.filter(isConfirmedBooking).reduce((sum, b) => sum + (Number(b.amount) || 0) * 0.8, 0).toLocaleString()}
+                </div>
+              </div>
+              <div style={{ background: '#fff', padding: 24, borderRadius: 16, boxShadow: '0 4px 12px rgba(0,0,0,0.08)', border: '1px solid #e5e8df' }}>
+                <div style={{ color: '#6b7769', fontSize: 13, marginBottom: 8 }}>Confirmed Bookings</div>
+                <div style={{ fontSize: 28, fontWeight: 800, color: '#1f4729' }}>
+                  {bookingRecords.filter(isConfirmedBooking).length}
+                </div>
+              </div>
+            </div>
+
+            <div style={{ background: '#fff', padding: 24, borderRadius: 16, boxShadow: '0 4px 12px rgba(0,0,0,0.08)', border: '1px solid #e5e8df' }}>
+              <h2 style={{ margin: '0 0 20px', fontSize: 20, color: '#1f4729' }}>Recent Earnings</h2>
+              <div style={{ display: 'grid', gap: 12 }}>
+                {bookingRecords.filter(isConfirmedBooking).slice(0, 10).map((booking) => (
+                  <div key={booking.id} style={{ padding: 16, background: '#f8faf2', borderRadius: 12, border: '1px solid #e5e8df', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div>
+                      <strong style={{ display: 'block', color: '#1f4729' }}>{booking.listingTitle}</strong>
+                      <small style={{ color: '#6b7769' }}>{booking.checkInDate} - {booking.checkOutDate}</small>
+                    </div>
+                    <div style={{ textAlign: 'right' }}>
+                      <strong style={{ display: 'block', color: '#047857', fontSize: 16 }}>PHP {Number(booking.amount).toLocaleString()}</strong>
+                      <small style={{ color: '#6b7769' }}>{booking.guestName}</small>
+                    </div>
+                  </div>
+                ))}
+                {bookingRecords.filter(isConfirmedBooking).length === 0 && (
+                  <div style={{ textAlign: 'center', padding: 40, color: '#6b7769' }}>
+                    <p>No earnings yet. Get your first booking approved to see earnings here.</p>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
         ) : (
-          <div className="host-home-card" style={{ width: '100%', alignItems: 'stretch' }}>
-            <div className="host-card-toggle">
-              {['today', 'upcoming'].map((label) => (
+          <div className="host-dashboard-panel">
+            <div className="host-dashboard-header">
+              <div>
+                <p className="host-dashboard-eyebrow">Reservations</p>
+                <h1>{cardTab === "today" ? "Today" : "Upcoming"}</h1>
+              </div>
+              <div className="host-card-toggle" aria-label="Reservation view">
+                {["today", "upcoming"].map((label) => (
+                  <button
+                    key={label}
+                    type="button"
+                    className={label === cardTab ? "host-card-toggle-button host-card-toggle-active" : "host-card-toggle-button"}
+                    onClick={() => setCardTab(label)}
+                  >
+                    {label === "today" ? "Today" : "Upcoming"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div style={{ marginTop: 16, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              {['all', 'Home', 'Experience', 'Service'].map((category) => (
                 <button
-                  key={label}
+                  key={category}
                   type="button"
-                  className={label === cardTab ? 'host-card-toggle-button host-card-toggle-active' : 'host-card-toggle-button'}
-                  onClick={() => setCardTab(label)}
+                  className={reservationCategory === category ? 'host-category active' : 'host-category'}
+                  onClick={() => setReservationCategory(category)}
                 >
-                  {label === 'today' ? 'Today' : 'Upcoming'}
+                  {category === 'all' ? 'All' : category === 'Home' ? 'Homes' : category === 'Experience' ? 'Experiences' : 'Services'}
                 </button>
               ))}
             </div>
 
-            {hasBookingCards ? (
-              <div style={{ display: 'grid', gap: 18, width: '100%' }}>
-                {displayedBookings.map((booking) => (
-                  <div key={booking.id} style={{ background: '#f8faf2', borderRadius: 24, padding: 24, boxShadow: '0 20px 50px rgba(15, 23, 42, .06)', border: '1px solid #e5e8df' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start' }}>
-                      <div>
-                        <div style={{ fontSize: 18, fontWeight: 700, color: '#1f2f21' }}>{booking.listingTitle || 'Reservation'}</div>
-                        <div style={{ marginTop: 6, color: '#4b5563' }}>{booking.checkInDate || '—'} → {booking.checkOutDate || '—'}</div>
-                      </div>
-                      <span style={{ background: '#def7ec', color: '#047857', borderRadius: 999, padding: '8px 14px', fontWeight: 700, fontSize: 13 }}>
-                        {booking.status}
-                      </span>
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, marginTop: 24 }}>
-                      <div>
-                        <div style={{ color: '#6b7769', fontSize: 14 }}>Guest</div>
-                        <div style={{ fontWeight: 700, color: '#1f2f21' }}>{booking.guestName || 'Guest'}</div>
-                        <div style={{ marginTop: 4, color: '#4b5563' }}>{booking.guestEmail || 'No email'} </div>
-                        <div style={{ marginTop: 4, color: '#4b5563' }}>{booking.phoneNumber || 'No phone'}</div>
-                      </div>
-                      <div>
-                        <div style={{ color: '#6b7769', fontSize: 14 }}>Booking info</div>
-                        <div style={{ display: 'grid', gap: 8, marginTop: 8, color: '#1f2f21' }}>
-                          <span><strong>Amount:</strong> PHP {Number(booking.amount || 0).toLocaleString()}</span>
-                          <span><strong>Booking ID:</strong> {booking.bookingId || booking.id}</span>
-                          <span><strong>Payment:</strong> {booking.paymentStatus || 'Completed'}</span>
+            {cardTab === "today" ? (
+              <div className="host-reservation-category-grid">
+                {visibleReservationCategories.map((category) => {
+                  const categoryBookings = getBookingsByCategory(filteredTodayBookings, category.key);
+                  return (
+                    <section key={category.key} className="host-reservation-category">
+                      <div className="host-reservation-category-header">
+                        <div className="host-reservation-category-title">
+                          <span className="host-reservation-category-icon">
+                            <i className={`fa-solid ${category.icon}`} aria-hidden="true" />
+                          </span>
+                          <div>
+                            <h2>{category.label}</h2>
+                            <p>{categoryBookings.length} today</p>
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </div>
-                ))}
+
+                      {categoryBookings.length > 0 ? (
+                        <div className="host-reservation-stack">
+                          {categoryBookings.map(renderReservationCard)}
+                        </div>
+                      ) : (
+                        <div className="host-category-empty">
+                          <strong>{category.empty}</strong>
+                          <span>New approved bookings will appear here.</span>
+                        </div>
+                      )}
+                    </section>
+                  );
+                })}
+              </div>
+            ) : hasBookingCards ? (
+              <div className="host-reservation-stack host-reservation-stack-wide">
+                {displayedBookings.map(renderReservationCard)}
               </div>
             ) : (
-              <div style={{ textAlign: 'center', padding: '48px 20px' }}>
+              <div className="host-dashboard-empty">
                 <img
                   src="https://static.thenounproject.com/png/3020844-200.png"
                   alt="Empty reservations icon"
                   className="host-home-icon"
                 />
                 <h2>{emptyMessage}</h2>
-                <p>To get booked, you'll need to complete and publish your listing.</p>
-                <button type="button" className="auth-button">Complete your listing</button>
+                <p>To get booked, complete and publish a listing.</p>
+                <button type="button" className="auth-button" onClick={() => navigate("/host/create-listing")}>
+                  Complete your listing
+                </button>
               </div>
             )}
           </div>

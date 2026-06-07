@@ -3,6 +3,7 @@ import { signOut } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { useNavigate } from "react-router-dom";
 import { auth, db } from "../firebase";
+import { loadBookings } from "../utils/bookingStorage";
 
 function getStoredAvatarKey(uid) {
   return `stayvista-profile-photo-${uid}`;
@@ -12,15 +13,19 @@ const settingsSections = [
   { key: "personal-information", label: "Personal information" },
   { key: "login-security", label: "Login & security" },
   { key: "notifications", label: "Notifications" },
-  { key: "payments", label: "Payments" }
+  { key: "payments", label: "Payments" },
+  { key: "discount-coupons", label: "Discount coupons", hostOnly: true },
+  { key: "booking-history", label: "Booking history", hostOnly: true }
 ];
 
 function AccountSettings() {
   const navigate = useNavigate();
   const [activeSection, setActiveSection] = useState("personal-information");
-  const [securityTab, setSecurityTab] = useState("login");
   const [paymentsTab, setPaymentsTab] = useState("payments");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [coupons, setCoupons] = useState([]);
+  const [newCoupon, setNewCoupon] = useState({ code: "", discount: "", expiryDate: "" });
+  const [bookingRecords, setBookingRecords] = useState([]);
   const [profile, setProfile] = useState({
     fullName: "",
     displayName: "",
@@ -32,12 +37,12 @@ function AccountSettings() {
   });
 
   useEffect(() => {
-    if (activeSection === "login-security") {
-      setSecurityTab("login");
-    }
     if (activeSection === "payments") {
       setPaymentsTab("payments");
     }
+  }, [activeSection]);
+
+  useEffect(() => {
     let isMounted = true;
 
     const loadProfile = async () => {
@@ -61,6 +66,7 @@ function AccountSettings() {
       if (!isMounted) return;
 
       const savedPhoto = localStorage.getItem(getStoredAvatarKey(user.uid));
+      const storedCoupons = JSON.parse(localStorage.getItem(`host-coupons-${user.uid}`) || "[]");
 
       setProfile({
         fullName: documentProfile.fullName ?? "",
@@ -71,12 +77,30 @@ function AccountSettings() {
         phone: documentProfile.phone ?? "",
         location: documentProfile.location ?? "Tagaytay traveler"
       });
+      setCoupons(storedCoupons);
+      setBookingRecords(loadBookings());
     };
 
     loadProfile();
 
+    const handleStorage = (event) => {
+      const user = auth.currentUser;
+      if (!user) return;
+
+      if (event.key === `host-coupons-${user.uid}`) {
+        setCoupons(JSON.parse(event.newValue || "[]"));
+      }
+
+      if (event.key === "stayvista_bookings") {
+        setBookingRecords(loadBookings());
+      }
+    };
+
+    window.addEventListener("storage", handleStorage);
+
     return () => {
       isMounted = false;
+      window.removeEventListener("storage", handleStorage);
     };
   }, [navigate]);
 
@@ -89,6 +113,27 @@ function AccountSettings() {
   };
 
   const isHost = profile.role?.toLowerCase() === "host";
+  const visibleSettingsSections = settingsSections.filter((item) => !item.hostOnly || isHost);
+
+  const handleAddCoupon = () => {
+    const user = auth.currentUser;
+    if (!user || !newCoupon.code || !newCoupon.discount) return;
+
+    const coupon = { ...newCoupon, id: Date.now() };
+    const updatedCoupons = [...coupons, coupon];
+    setCoupons(updatedCoupons);
+    localStorage.setItem(`host-coupons-${user.uid}`, JSON.stringify(updatedCoupons));
+    setNewCoupon({ code: "", discount: "", expiryDate: "" });
+  };
+
+  const handleRemoveCoupon = (couponId) => {
+    const user = auth.currentUser;
+    if (!user) return;
+
+    const updatedCoupons = coupons.filter((coupon) => coupon.id !== couponId);
+    setCoupons(updatedCoupons);
+    localStorage.setItem(`host-coupons-${user.uid}`, JSON.stringify(updatedCoupons));
+  };
 
   const profileMenu = (
     <>
@@ -288,6 +333,99 @@ function AccountSettings() {
             </div>
           </>
         );
+      case "discount-coupons":
+        return (
+          <div className="profile-settings-list">
+            <div className="profile-settings-card" style={{ padding: 24, borderRadius: 22, background: "#f5faf2", border: "1px solid #d8e5d4", marginBottom: 22 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 20, flexWrap: "wrap" }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "1.2rem", color: "#1f3d24" }}>Create a host coupon</h3>
+                  <p style={{ margin: "10px 0 0", color: "#546e55", maxWidth: 520 }}>Guests will be able to apply this code during checkout to receive a percentage discount for your listing.</p>
+                </div>
+                <button type="button" onClick={handleAddCoupon} style={{ padding: "14px 20px", borderRadius: 14, border: "none", background: "#1f4729", color: "#fff", fontWeight: 700, cursor: "pointer" }}>Save coupon</button>
+              </div>
+              <div style={{ display: "grid", gap: 16, marginTop: 24 }}>
+                <div style={{ display: "grid", gap: 10 }}>
+                  <label style={{ color: "#374151", fontWeight: 700 }}>Coupon code</label>
+                  <input
+                    type="text"
+                    placeholder="SUMMER20"
+                    value={newCoupon.code}
+                    onChange={(event) => setNewCoupon((current) => ({ ...current, code: event.target.value.toUpperCase() }))}
+                    style={{ width: "100%", padding: 14, border: "1px solid #d1d5db", borderRadius: 14, background: "#fff", textTransform: "uppercase" }}
+                  />
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16 }}>
+                  <div style={{ display: "grid", gap: 10 }}>
+                    <label style={{ color: "#374151", fontWeight: 700 }}>Discount</label>
+                    <input
+                      type="number"
+                      placeholder="20"
+                      min="0"
+                      max="100"
+                      value={newCoupon.discount}
+                      onChange={(event) => setNewCoupon((current) => ({ ...current, discount: event.target.value }))}
+                      style={{ width: "100%", padding: 14, border: "1px solid #d1d5db", borderRadius: 14, background: "#fff" }}
+                    />
+                  </div>
+                  <div style={{ display: "grid", gap: 10 }}>
+                    <label style={{ color: "#374151", fontWeight: 700 }}>Expiry date</label>
+                    <input
+                      type="date"
+                      value={newCoupon.expiryDate}
+                      onChange={(event) => setNewCoupon((current) => ({ ...current, expiryDate: event.target.value }))}
+                      style={{ width: "100%", padding: 14, border: "1px solid #d1d5db", borderRadius: 14, background: "#fff" }}
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+            {coupons.length ? coupons.map((coupon) => (
+              <div className="profile-setting-row profile-payment-row" key={coupon.id} style={{ padding: 22, borderRadius: 20, background: "#ffffff", border: "1px solid rgba(69, 123, 75, 0.14)", marginBottom: 12 }}>
+                <div>
+                  <strong style={{ display: "block", marginBottom: 6, fontSize: "1rem", color: "#1d3f24" }}>{coupon.code}</strong>
+                  <span style={{ color: "#4f6251" }}>{coupon.discount}% off{coupon.expiryDate ? ` · Expires: ${coupon.expiryDate}` : ""}</span>
+                </div>
+                <button type="button" onClick={() => handleRemoveCoupon(coupon.id)} style={{ padding: "10px 16px", borderRadius: 14, border: "1px solid #d1d5db", background: "#fff", color: "#1f4729", cursor: "pointer" }}>Remove</button>
+              </div>
+            )) : (
+              <div className="profile-setting-row profile-payment-row" style={{ padding: 22, borderRadius: 20, background: "#f7faf4", border: "1px solid #d8e5d4" }}>
+                <div>
+                  <strong>No coupons yet</strong>
+                  <span>Create one to offer discounts to guests.</span>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      case "booking-history":
+        return (
+          <div className="profile-settings-list">
+            {bookingRecords.slice(0, 10).map((booking) => (
+              <div className="profile-setting-row profile-payment-row" key={booking.id}>
+                <div>
+                  <strong>{booking.listingTitle || "Reservation"}</strong>
+                  <span>
+                    {booking.guestName || "Guest"} - {booking.checkInDate || "No check-in"} to {booking.checkOutDate || "No check-out"}
+                  </span>
+                  <span>Booking ID: {booking.bookingId || booking.id}</span>
+                </div>
+                <div style={{ textAlign: "right" }}>
+                  <strong>PHP {Number(booking.amount || 0).toLocaleString()}</strong>
+                  <span>{booking.status || "PENDING"}</span>
+                </div>
+              </div>
+            ))}
+            {bookingRecords.length === 0 && (
+              <div className="profile-setting-row profile-payment-row">
+                <div>
+                  <strong>No bookings yet</strong>
+                  <span>Your booking history will appear here once guests reserve your listings.</span>
+                </div>
+              </div>
+            )}
+          </div>
+        );
       default:
         return (
           <div className="profile-settings-list">
@@ -390,7 +528,7 @@ function AccountSettings() {
       <div className="user-profile-layout">
         <aside className="profile-sidebar">
           <h1>Account Settings</h1>
-          {settingsSections.map((item) => (
+          {visibleSettingsSections.map((item) => (
             <button
               key={item.key}
               type="button"
@@ -406,7 +544,7 @@ function AccountSettings() {
         <section className="profile-content-panel">
           <div className="profile-content-heading">
             <div>
-              <h2>{settingsSections.find((item) => item.key === activeSection)?.label || "Account settings"}</h2>
+              <h2>{visibleSettingsSections.find((item) => item.key === activeSection)?.label || "Account settings"}</h2>
             </div>
           </div>
 

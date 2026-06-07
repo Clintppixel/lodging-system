@@ -51,18 +51,23 @@ export const getAllServiceFees = async () => {
 export const calculateHostEarnings = async (hostId) => {
   try {
     const fees = await getAllServiceFees();
-    const hostFees = fees.filter(fee => fee.hostId === hostId);
+    // Credit fees to either the approver host or the listing host
+    const hostFees = fees.filter(fee => (fee.approverHostId || fee.hostId) === hostId);
 
-    const totalCollected = hostFees.reduce((sum, fee) => sum + (fee.amount || 0), 0);
-    const totalPaid = hostFees
+    const totalBookingAmount = hostFees.reduce((sum, fee) => sum + (fee.bookingAmount || 0), 0);
+    const totalPlatformFees = hostFees.reduce((sum, fee) => sum + (fee.amount || 0), 0);
+    const totalPaidFees = hostFees
       .filter(fee => fee.status === "settled")
       .reduce((sum, fee) => sum + (fee.amount || 0), 0);
-    const pendingSettlement = totalCollected - totalPaid;
+    const pendingSettlement = Math.max(0, totalPlatformFees - totalPaidFees);
+    const totalHostPayout = Math.max(0, totalBookingAmount - totalPlatformFees);
 
     return {
       hostId,
-      totalCollected,
-      totalPaid,
+      totalBookingAmount,
+      totalPlatformFees,
+      totalHostPayout,
+      totalPaidFees,
       pendingSettlement,
       feeCount: hostFees.length,
     };
@@ -75,4 +80,18 @@ export const calculateHostEarnings = async (hostId) => {
 // Settle pending fees
 export const settleServiceFee = async (feeId) => {
   return updateServiceFeeStatus(feeId, "settled");
+};
+
+// Update service fee approver info
+export const updateServiceFeeApprover = async (feeId, approverHostId) => {
+  try {
+    const feeRef = doc(db, "serviceFees", feeId);
+    await updateDoc(feeRef, {
+      approverHostId: approverHostId,
+      approvalDate: serverTimestamp(),
+    });
+  } catch (error) {
+    console.error("Error updating service fee approver:", error);
+    throw error;
+  }
 };

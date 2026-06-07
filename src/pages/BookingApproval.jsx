@@ -1,13 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import { signOut } from "firebase/auth";
 import { auth } from "../firebase";
 import Navbar from "../components/Navbar";
 import Toast from "../components/Toast";
-import {
-  loadBookings,
-  updateBookingStatus
-} from "../utils/bookingStorage";
+import { updateBookingStatus, loadBookings } from "../utils/bookingStorage";
+import { updateBookingStatusInFirestore } from "../utils/bookingDb";
 import {
   sendGuestBookingConfirmedEmail,
   sendGuestBookingRejectedEmail
@@ -31,21 +29,26 @@ function statusBadgeStyle(status) {
 export default function BookingApproval() {
   const navigate = useNavigate();
   const [bookings, setBookings] = useState([]);
-  const [filter, setFilter] = useState("all");
+  const [filter, setFilter] = useState("PENDING APPROVAL");
+  const [categoryFilter, setCategoryFilter] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
   const [toast, setToast] = useState(null);
   const [loading, setLoading] = useState(true);
   const [actionLoadingId, setActionLoadingId] = useState(null);
   const [menuOpen, setMenuOpen] = useState(false);
 
+  const location = useLocation();
+
   useEffect(() => {
-    setBookings(loadBookings());
+    const allBookings = loadBookings();
+    setBookings(allBookings);
     setLoading(false);
   }, []);
 
   const filteredBookings = useMemo(() => {
     return bookings
       .filter((booking) => (filter === "all" ? true : booking.status === filter))
+      .filter((booking) => (categoryFilter === "all" ? true : booking.listingCategory === categoryFilter))
       .filter((booking) => {
         if (!searchTerm.trim()) return true;
         const query = searchTerm.toLowerCase();
@@ -60,33 +63,67 @@ export default function BookingApproval() {
           .filter(Boolean)
           .some((value) => value.toLowerCase().includes(query));
       });
-  }, [bookings, filter, searchTerm]);
+  }, [bookings, filter, categoryFilter, searchTerm]);
 
   const counts = useMemo(() => {
+    const filtered = categoryFilter === "all" ? bookings : bookings.filter((b) => b.listingCategory === categoryFilter);
     return {
-      all: bookings.length,
-      pending: bookings.filter((b) => b.status === "PENDING APPROVAL").length,
-      confirmed: bookings.filter((b) => b.status === "CONFIRMED").length,
-      rejected: bookings.filter((b) => b.status === "REJECTED").length
+      all: filtered.length,
+      pending: filtered.filter((b) => b.status === "PENDING APPROVAL").length,
+      confirmed: filtered.filter((b) => b.status === "CONFIRMED").length,
+      rejected: filtered.filter((b) => b.status === "REJECTED").length
     };
-  }, [bookings]);
+  }, [bookings, categoryFilter]);
 
   async function handleStatusAction(booking, newStatus) {
     try {
       setActionLoadingId(booking.id);
-      const updatedBooking = updateBookingStatus(booking.id, newStatus);
-      setBookings(loadBookings());
+      const approverHostId = auth.currentUser?.uid || "";
+      const approverHostEmail = auth.currentUser?.email || "";
+      const updatedBooking = {
+        ...booking,
+        status: newStatus,
+        updatedAt: new Date().toISOString(),
+        approverHostId: newStatus === "CONFIRMED" ? approverHostId : booking.approverHostId,
+        approverHostEmail: newStatus === "CONFIRMED" ? approverHostEmail : booking.approverHostEmail,
+        approvalDate: newStatus === "CONFIRMED" ? new Date().toISOString() : booking.approvalDate
+      };
 
-      if (!updatedBooking) {
-        throw new Error("Unable to update booking status.");
+      // Update in localStorage
+      updateBookingStatus(booking.id, newStatus);
+      // Also update the full booking record with approver info
+      const all = JSON.parse(localStorage.getItem('stayvista_bookings') || '[]');
+      const updated = all.map(b => b.id === booking.id ? updatedBooking : b);
+      localStorage.setItem('stayvista_bookings', JSON.stringify(updated));
+
+      // Update in Firestore
+      try {
+        await updateBookingStatusInFirestore(booking.bookingId || booking.id, newStatus);
+      } catch (firestoreError) {
+        console.warn("Firestore update failed, but localStorage was updated:", firestoreError);
       }
+
+      // Update local state
+      setBookings((current) =>
+        current.map((item) =>
+          item.id === booking.id ? updatedBooking : item
+        )
+      );
+
+      // Trigger storage event to notify guest page
+      window.dispatchEvent(new StorageEvent("storage", {
+        key: "stayvista_bookings",
+        newValue: JSON.stringify(JSON.parse(localStorage.getItem('stayvista_bookings') || '[]')),
+        oldValue: null,
+        storageArea: localStorage
+      }));
 
       if (newStatus === "CONFIRMED") {
         await sendGuestBookingConfirmedEmail(updatedBooking);
-        setToast({ type: "success", message: "Booking confirmed and guest has been notified." });
+        setToast({ type: "success", message: "✅ Booking approved! Guest has been notified." });
       } else {
         await sendGuestBookingRejectedEmail(updatedBooking);
-        setToast({ type: "success", message: "Booking rejected and guest has been notified." });
+        setToast({ type: "success", message: "❌ Booking rejected. Guest has been notified." });
       }
     } catch (error) {
       console.error(error);
@@ -150,6 +187,15 @@ export default function BookingApproval() {
               </button>
             ))}
           </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <label style={{ color: '#6b7769', fontSize: 14 }}>Category:</label>
+            <select value={categoryFilter} onChange={(e) => setCategoryFilter(e.target.value)} style={{ padding: 10, borderRadius: 10, border: '1px solid #d1d5db' }}>
+              <option value="all">All</option>
+              <option value="Home">Homes</option>
+              <option value="Experience">Experiences</option>
+              <option value="Service">Services</option>
+            </select>
+          </div>
           <input
             type="search"
             placeholder="Search guest, email, booking id or room"
@@ -193,30 +239,33 @@ export default function BookingApproval() {
                     <div style={{ display: "grid", gap: 8, marginTop: 8, color: "#1f2f21" }}>
                       <span><strong>Amount:</strong> PHP {Number(booking.amount).toLocaleString()}</span>
                       <span><strong>Payment:</strong> {booking.paymentStatus || "Completed"}</span>
+                      <span><strong>Booking ticket:</strong> {booking.bookingId || booking.id}</span>
                       <span><strong>Booking ID:</strong> {booking.id}</span>
                       <span><strong>Date:</strong> {formatDate(booking.paymentDate || booking.createdAt)}</span>
                     </div>
                   </div>
                 </div>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: 12, marginTop: 24 }}>
-                  <button
-                    type="button"
-                    disabled={booking.status !== "PENDING APPROVAL" || actionLoadingId === booking.id}
-                    onClick={() => handleStatusAction(booking, "CONFIRMED")}
-                    className="action-button"
-                  >
-                    {actionLoadingId === booking.id && booking.status === "PENDING APPROVAL" ? "Updating…" : "Approve"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={booking.status !== "PENDING APPROVAL" || actionLoadingId === booking.id}
-                    onClick={() => handleStatusAction(booking, "REJECTED")}
-                    className="action-button secondary"
-                    style={{ background: "#fff", color: "#b91c1c", borderColor: "#fca5a5" }}
-                  >
-                    Reject
-                  </button>
-                </div>
+                {booking.status === "PENDING APPROVAL" ? (
+                  <div style={{ display: "flex", flexWrap: "wrap", gap: 12, marginTop: 24 }}>
+                    <button
+                      type="button"
+                      disabled={actionLoadingId === booking.id}
+                      onClick={() => handleStatusAction(booking, "CONFIRMED")}
+                      className="action-button"
+                    >
+                      {actionLoadingId === booking.id ? "Updating…" : "Approve"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={actionLoadingId === booking.id}
+                      onClick={() => handleStatusAction(booking, "REJECTED")}
+                      className="action-button secondary"
+                      style={{ background: "#fff", color: "#b91c1c", borderColor: "#fca5a5" }}
+                    >
+                      Reject
+                    </button>
+                  </div>
+                ) : null}
               </div>
             ))}
           </div>

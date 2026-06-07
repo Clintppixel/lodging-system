@@ -28,11 +28,11 @@ function getStoredAvatarKey(uid) {
   return `stayvista-profile-photo-${uid}`;
 }
 
-function SavedItemsGrid({ items }) {
+function SavedItemsGrid({ items, onItemClick }) {
   return (
     <div className="profile-favorites-grid">
       {items.map((item) => (
-        <article key={item.id} className="profile-favorite-card">
+        <article key={item.id} className="profile-favorite-card clickable-card" onClick={() => onItemClick?.(item)}>
           <div className="profile-favorite-image">
             <img src={item.image} alt={item.title} />
           </div>
@@ -46,6 +46,56 @@ function SavedItemsGrid({ items }) {
       ))}
     </div>
   );
+}
+
+function getBookingRecommendations(guestBookings) {
+  const hasBookings = Array.isArray(guestBookings) && guestBookings.length > 0;
+  const lastBooking = hasBookings ? guestBookings[0] : null;
+  const reference = lastBooking?.listingTitle || "your recent booking";
+
+  if (!hasBookings) {
+    return [
+      {
+        title: "Discover recommended stays",
+        description: "Browse curated homes and experiences tailored for your next Tagaytay weekend.",
+        image: "/stayvista_logo.png",
+        path: "/guest"
+      },
+      {
+        title: "Try local experiences",
+        description: "See activities and services designed to complement your future bookings.",
+        image: "/stayvista_logo.png",
+        path: "/guest"
+      },
+      {
+        title: "Plan a better next trip",
+        description: "Get suggestions that help you relax, dine, and explore around Tagaytay.",
+        image: "/stayvista_logo.png",
+        path: "/guest"
+      }
+    ];
+  }
+
+  return [
+    {
+      title: `More experiences near ${reference}`,
+      description: `This recommendation is based on your booking at ${reference}. Explore a related stay or activity for a smoother follow-up trip.`, 
+      image: lastBooking.coverImage || "/stayvista_logo.png",
+      path: "/guest"
+    },
+    {
+      title: `Enhance your next stay`,
+      description: `Guests who booked ${reference} often add a local service or arrange a dining experience nearby.`, 
+      image: "/stayvista_logo.png",
+      path: "/guest"
+    },
+    {
+      title: `Similar bookings to ${reference}`,
+      description: `Find other stays and activities with the same comfortable feel and easy planning.`, 
+      image: "/stayvista_logo.png",
+      path: "/guest"
+    }
+  ];
 }
 
 function UserProfile() {
@@ -67,6 +117,23 @@ function UserProfile() {
     phone: "",
     location: "Tagaytay traveler"
   });
+
+  const recommendations = getBookingRecommendations(guestTrips);
+
+  const handleSavedItemClick = (item) => {
+    if (!item?.category || !item?.title) {
+      navigate("/guest");
+      return;
+    }
+
+    navigate(`/listing/${encodeURIComponent(item.category)}/${encodeURIComponent(item.title)}`);
+  };
+
+  const handleFavoriteClick = handleSavedItemClick;
+
+  const handleRecommendationClick = (recommendation) => {
+    navigate(recommendation.path || "/guest");
+  };
 
   useEffect(() => {
     let isMounted = true;
@@ -118,16 +185,18 @@ function UserProfile() {
       });
       setFavorites(savedFavorites);
       setWishlist(savedWishlist);
-      setGuestTrips(getGuestTrips(user.email, loadBookings()));
+
+      const guestBookingRecords = loadBookings();
+      setGuestTrips(getGuestTrips(user, guestBookingRecords));
     };
 
     loadProfile();
 
     const handleStorage = (event) => {
       if (event.key === "stayvista_bookings" || event.key === "stayvista_last_payment") {
-        const userEmail = auth.currentUser?.email;
-        if (userEmail) {
-          setGuestTrips(getGuestTrips(userEmail, loadBookings()));
+        const user = auth.currentUser;
+        if (user) {
+          setGuestTrips(getGuestTrips(user, loadBookings()));
         }
       }
     };
@@ -137,15 +206,21 @@ function UserProfile() {
     return () => {
       window.removeEventListener("storage", handleStorage);
       isMounted = false;
+      if (window.__guestBookingUnsubscribe) {
+        window.__guestBookingUnsubscribe();
+        window.__guestBookingUnsubscribe = null;
+      }
     };
   }, []);
 
-  const getGuestTrips = (email, allBookings) => {
-    if (!email || !Array.isArray(allBookings)) return [];
+  const getGuestTrips = (user, allBookings) => {
+    if (!user || !Array.isArray(allBookings)) return [];
+    const email = user.email?.toLowerCase();
     return allBookings
-      .filter((booking) => String(booking.status || "").toUpperCase() === "CONFIRMED" && booking.guestEmail?.toLowerCase() === email.toLowerCase())
+      .filter((booking) => booking.guestId === user.uid || booking.guestEmail?.toLowerCase() === email)
       .sort((a, b) => new Date(b.checkInDate || b.paymentDate || b.createdAt) - new Date(a.checkInDate || a.paymentDate || a.createdAt));
   };
+
 
   useEffect(() => {
     const handleFocus = () => {
@@ -201,6 +276,19 @@ function UserProfile() {
       getListingById("services", trip.listingTitle)?.image ||
       ""
     );
+  };
+
+  const getTransactionIdByBooking = (trip) => {
+    try {
+      const transactions = JSON.parse(localStorage.getItem("stayvista_transactions") || "[]");
+      const transaction = transactions.find(
+        (tx) => tx.booking?.id === trip.id || tx.bookingId === trip.bookingId || tx.booking?.bookingId === trip.bookingId
+      );
+      return transaction?.id || null;
+    } catch (error) {
+      console.error("Failed to get transaction ID", error);
+      return null;
+    }
   };
 
   const handleLogout = async () => {
@@ -398,7 +486,7 @@ function UserProfile() {
             onClick={() => setActiveSection("trips")}
           >
             <span>T</span>
-            Past trips
+            Bookings
           </button>
           <button
             type="button"
@@ -421,7 +509,7 @@ function UserProfile() {
               <p>Users profile</p>
               <h2>
                 {activeSection === "about" && "About me"}
-                {activeSection === "trips" && "Past trips"}
+                {activeSection === "trips" && "Bookings"}
                 {activeSection === "connections" && "Connections"}
                 {activeSection === "notifications" && "Notifications"}
                 {activeSection === "payments" && "Payments"}
@@ -462,51 +550,154 @@ function UserProfile() {
           {activeSection === "trips" && (
             <div className="profile-list-card">
               {guestTrips.length ? (
-                <div className="profile-trip-grid">
-                  {guestTrips.map((trip) => {
-                    const tripCoverImage = getTripCoverImage(trip);
-                    return (
-                      <article
-                        key={trip.id || trip.bookingId || `${trip.listingTitle}-${trip.checkInDate}`}
-                        className="profile-trip-card"
-                      >
-                        <div className="profile-trip-card-image-wrapper">
-                          {tripCoverImage ? (
-                            <img
-                              src={tripCoverImage}
-                              alt={trip.listingTitle || 'Booked stay'}
-                              className="profile-trip-card-image"
-                              loading="lazy"
-                              onError={(event) => {
-                                event.currentTarget.onerror = null;
-                                event.currentTarget.src = "/stayvista_logo.png";
-                              }}
-                            />
-                          ) : (
-                            <div className="profile-trip-card-image-placeholder">
-                              <span>{(trip.listingTitle || 'S').charAt(0).toUpperCase()}</span>
-                            </div>
-                          )}
-                        </div>
-                        <div className="profile-trip-card-body">
-                          <span className="profile-trip-card-tag">
-                            {trip.guestCount ? `Guests: ${trip.guestCount}` : "Guest details"}
-                          </span>
-                          <h3>{trip.listingTitle || "Booked stay"}</h3>
-                          <div className="profile-trip-card-meta">
-                            <p>{trip.checkInDate || "—"} – {trip.checkOutDate || "—"}</p>
-                            <p>Paid: PHP {Number(trip.amount || 0).toLocaleString()}</p>
+                <>
+                  <div className="profile-trip-grid">
+                    {guestTrips.map((trip) => {
+                      const tripCoverImage = getTripCoverImage(trip);
+                      return (
+                        <article
+                          key={trip.id || trip.bookingId || `${trip.listingTitle}-${trip.checkInDate}`}
+                          className="profile-trip-card"
+                        >
+                          <div className="profile-trip-card-image-wrapper">
+                            {tripCoverImage ? (
+                              <img
+                                src={tripCoverImage}
+                                alt={trip.listingTitle || 'Booked stay'}
+                                className="profile-trip-card-image"
+                                loading="lazy"
+                                onError={(event) => {
+                                  event.currentTarget.onerror = null;
+                                  event.currentTarget.src = "/stayvista_logo.png";
+                                }}
+                              />
+                            ) : (
+                              <div className="profile-trip-card-image-placeholder">
+                                <span>{(trip.listingTitle || 'S').charAt(0).toUpperCase()}</span>
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      </article>
-                    );
-                  })}
-                </div>
+                          <div className="profile-trip-card-body">
+                            <span className="profile-trip-card-tag">
+                              {trip.guestCount ? `Guests: ${trip.guestCount}` : "Guest details"}
+                            </span>
+                            <h3>{trip.listingTitle || "Booked stay"}</h3>
+                            <div className="profile-trip-card-meta">
+                              <p>{trip.checkInDate || "—"} – {trip.checkOutDate || "—"}</p>
+                              <p>Paid: PHP {Number(trip.amount || 0).toLocaleString()}</p>
+                              {trip.status && (
+                                <p style={{ color: trip.status === "CONFIRMED" ? "#047857" : trip.status === "REJECTED" ? "#b91c1c" : "#b45309" }}>
+                                  Status: {trip.status}
+                                </p>
+                              )}
+                              {trip.status === "CONFIRMED" && (
+                                <button
+                                  type="button"
+                                  className="profile-trip-ticket"
+                                  onClick={() => {
+                                    const txId = getTransactionIdByBooking(trip);
+                                    if (txId) {
+                                      navigate(`/transaction/${txId}`);
+                                    }
+                                  }}
+                                  style={{
+                                    background: "linear-gradient(135deg, #047857, #065f46)",
+                                    color: "#fff",
+                                    border: "none",
+                                    padding: "12px 16px",
+                                    borderRadius: "8px",
+                                    cursor: "pointer",
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: "4px",
+                                    transition: "all 0.2s ease"
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    e.currentTarget.style.transform = "translateY(-2px)";
+                                    e.currentTarget.style.boxShadow = "0 8px 16px rgba(4, 120, 87, 0.3)";
+                                  }}
+                                  onMouseLeave={(e) => {
+                                    e.currentTarget.style.transform = "translateY(0)";
+                                    e.currentTarget.style.boxShadow = "none";
+                                  }}
+                                >
+                                  <strong>📋 View Booking Ticket</strong>
+                                  <p style={{ fontSize: "12px", margin: 0, opacity: 0.9 }}>{trip.bookingId || trip.id}</p>
+                                </button>
+                              )}
+                              {trip.status && trip.status !== "CONFIRMED" && (
+                                <div
+                                  style={{
+                                    padding: "12px 16px",
+                                    borderRadius: "8px",
+                                    background: trip.status === "REJECTED" ? "#fee2e2" : "#fef3c7",
+                                    border: `1px solid ${trip.status === "REJECTED" ? "#fecaca" : "#fcd34d"}`,
+                                    color: trip.status === "REJECTED" ? "#b91c1c" : "#b45309",
+                                    fontSize: "13px"
+                                  }}
+                                >
+                                  <strong>⏳ Awaiting approval</strong>
+                                  <p style={{ margin: "4px 0 0 0", fontSize: "12px" }}>
+                                    {trip.status === "REJECTED" 
+                                      ? "This booking was not approved. Please contact the host for details."
+                                      : "Your booking ticket will appear once the host approves."
+                                    }
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </article>
+                      );
+                    })}
+                  </div>
+                  <div className="profile-recommendation-section">
+                    <div className="recommendation-header">
+                      <div>
+                        <h3>Recommended stays and experiences</h3>
+                        <p>We curated these ideas from your most recent booking — designed to help you plan your next Tagaytay escape with confidence.</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="recommendation-action-button"
+                        onClick={() => navigate('/guest')}
+                      >
+                        See all recommendations
+                      </button>
+                    </div>
+                    <div className="recommendation-card-grid">
+                      {recommendations.map((recommendation, index) => (
+                        <article
+                          key={index}
+                          className="recommendation-card"
+                          onClick={() => handleRecommendationClick(recommendation)}
+                        >
+                          <div className="recommendation-card-image">
+                            <img src={recommendation.image} alt={recommendation.title} />
+                            <div className="recommendation-card-image-overlay" />
+                          </div>
+                          <div className="recommendation-card-body">
+                            <div>
+                              <strong>{recommendation.title}</strong>
+                              <p>{recommendation.description}</p>
+                            </div>
+                            <div className="recommendation-card-footer">
+                              <span>Explore now</span>
+                              <i className="fa-solid fa-arrow-right" />
+                            </div>
+                          </div>
+                        </article>
+                      ))}
+                    </div>
+                  </div>
+                </>
               ) : (
-                <div className="profile-empty-state">
-                  <h3>No past trips available.</h3>
-                  <p>Once you complete a booking, your trip history will appear here.</p>
-                </div>
+                <>
+                  <div className="profile-empty-state">
+                    <h3>No past trips available.</h3>
+                    <p>Once you complete a booking, your trip history will appear here.</p>
+                  </div>
+                </>
               )}
             </div>
           )}
@@ -536,7 +727,7 @@ function UserProfile() {
             <article className="profile-settings-card">
               <div className="profile-settings-list">
                 {wishlist.length ? (
-                  <SavedItemsGrid items={wishlist} />
+                  <SavedItemsGrid items={wishlist} onItemClick={handleSavedItemClick} />
                 ) : (
                   <div className="profile-empty-state profile-empty-favorites">
                     <h3>Nothing here yet {"\uD83D\uDC40"}</h3>
@@ -551,7 +742,7 @@ function UserProfile() {
             <article className="profile-settings-card">
               <div className="profile-settings-list">
                 {favorites.length ? (
-                  <SavedItemsGrid items={favorites} />
+                  <SavedItemsGrid items={favorites} onItemClick={handleFavoriteClick} />
                 ) : (
                   <div className="profile-empty-state profile-empty-favorites">
                     <h3>Nothing here yet {"\uD83D\uDC40"}</h3>

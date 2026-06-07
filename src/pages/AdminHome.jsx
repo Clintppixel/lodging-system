@@ -16,6 +16,13 @@ import {
   getAllReports,
   saveReport
 } from "../utils/reportsUtils";
+import {
+  generateBookingReport,
+  generateRevenueReport,
+  generateGuestReport,
+  generatePaymentReport,
+  exportReportToCSV
+} from "../utils/reportExport";
 
 function AdminHome() {
   const navigate = useNavigate();
@@ -38,7 +45,8 @@ function AdminHome() {
     startDate: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0], // 30 days ago
     endDate: new Date().toISOString().split('T')[0], // today
   });
-
+  const [currentReportData, setCurrentReportData] = useState(null);
+  const [currentReportType, setCurrentReportType] = useState(null);
   useEffect(() => {
     const user = auth.currentUser;
     if (user) {
@@ -233,8 +241,24 @@ function AdminHome() {
     try {
       setGeneratingReport(true);
       let reportData;
+      const startDate = new Date(reportPeriod.startDate);
+      const endDate = new Date(reportPeriod.endDate);
 
+      // Handle new report types from reportExport.js
       switch (reportType) {
+        case "booking":
+          reportData = generateBookingReport(bookings, reportPeriod.startDate, reportPeriod.endDate);
+          break;
+        case "revenue":
+          reportData = generateRevenueReport(bookings, reportPeriod.startDate, reportPeriod.endDate);
+          break;
+        case "guest":
+          reportData = generateGuestReport(bookings, reportPeriod.startDate, reportPeriod.endDate);
+          break;
+        case "payment":
+          reportData = generatePaymentReport(payments, reportPeriod.startDate, reportPeriod.endDate);
+          break;
+        // Handle legacy report types
         case "sales":
           reportData = await generateSalesReport(reportPeriod.startDate, reportPeriod.endDate);
           break;
@@ -254,11 +278,16 @@ function AdminHome() {
           throw new Error("Unknown report type");
       }
 
-      const reportId = await saveReport(reportData);
-      const newReport = { id: reportId, ...reportData };
+      // Store current report data for display and export
+      setCurrentReportData(reportData);
+      setCurrentReportType(reportType);
 
-      // Update local state
-      setReports([newReport, ...reports]);
+      // Also save legacy reports
+      if (["sales", "guest_feedback", "cancellations", "host_performance", "financial_summary"].includes(reportType)) {
+        const reportId = await saveReport(reportData);
+        const newReport = { id: reportId, ...reportData };
+        setReports([newReport, ...reports]);
+      }
 
       alert(`${reportType.replace('_', ' ').toUpperCase()} report generated successfully!`);
     } catch (error) {
@@ -540,21 +569,25 @@ function AdminHome() {
                 {hostEarnings.map((earning) => (
                   <div key={earning.hostId} className="admin-earnings-card">
                     <div className="admin-earnings-header">
-                      <strong>{earning.hostId}</strong>
-                      <span className="admin-fee-percentage">3% Platform Fee</span>
+                      <strong>{earning.hostId || "Unknown host"}</strong>
+                      <span className="admin-fee-percentage">10% Platform Fee</span>
                     </div>
                     <div className="admin-earnings-stats">
                       <div className="admin-earnings-stat">
-                        <span className="admin-stat-label">Total Collected</span>
-                        <span className="admin-stat-value">${earning.totalCollected.toFixed(2)}</span>
+                        <span className="admin-stat-label">Booking Value</span>
+                        <span className="admin-stat-value">${(earning.totalBookingAmount || 0).toFixed(2)}</span>
                       </div>
                       <div className="admin-earnings-stat">
-                        <span className="admin-stat-label">Paid to Host</span>
-                        <span className="admin-stat-value">${earning.totalPaid.toFixed(2)}</span>
+                        <span className="admin-stat-label">Platform Fees</span>
+                        <span className="admin-stat-value">${(earning.totalPlatformFees || 0).toFixed(2)}</span>
                       </div>
                       <div className="admin-earnings-stat">
-                        <span className="admin-stat-label">Pending Settlement</span>
-                        <span className="admin-stat-value admin-stat-pending">${earning.pendingSettlement.toFixed(2)}</span>
+                        <span className="admin-stat-label">Host Payout</span>
+                        <span className="admin-stat-value">${(earning.totalHostPayout || 0).toFixed(2)}</span>
+                      </div>
+                      <div className="admin-earnings-stat">
+                        <span className="admin-stat-label">Pending Fee Settlement</span>
+                        <span className="admin-stat-value admin-stat-pending">${(earning.pendingSettlement || 0).toFixed(2)}</span>
                       </div>
                     </div>
                   </div>
@@ -638,6 +671,36 @@ function AdminHome() {
           </div>
 
           <div className="admin-report-buttons">
+            {/* New Report Types */}
+            <button
+              className="admin-report-btn"
+              onClick={() => handleGenerateReport("booking")}
+              disabled={generatingReport}
+            >
+              {generatingReport ? "Generating..." : "Booking Report"}
+            </button>
+            <button
+              className="admin-report-btn"
+              onClick={() => handleGenerateReport("revenue")}
+              disabled={generatingReport}
+            >
+              {generatingReport ? "Generating..." : "Revenue Report"}
+            </button>
+            <button
+              className="admin-report-btn"
+              onClick={() => handleGenerateReport("guest")}
+              disabled={generatingReport}
+            >
+              {generatingReport ? "Generating..." : "Guest Report"}
+            </button>
+            <button
+              className="admin-report-btn"
+              onClick={() => handleGenerateReport("payment")}
+              disabled={generatingReport}
+            >
+              {generatingReport ? "Generating..." : "Payment Report"}
+            </button>
+            {/* Legacy Report Types */}
             <button
               className="admin-report-btn"
               onClick={() => handleGenerateReport("sales")}
@@ -674,10 +737,132 @@ function AdminHome() {
               {generatingReport ? "Generating..." : "Financial Summary"}
             </button>
           </div>
-        </div>
 
-        {/* Generated Reports List */}
-        <div className="admin-reports-list">
+          {/* Export Options */}
+          {currentReportData && (
+            <div className="admin-report-export">
+              <button
+                className="admin-report-btn admin-report-export-btn"
+                onClick={() => exportReportToCSV(currentReportData, `${currentReportType}_report_${reportPeriod.startDate}_to_${reportPeriod.endDate}`)}
+              >
+                Export as CSV
+              </button>
+            </div>
+          )}
+
+        {/* Current Report Display */}
+        {currentReportData && (
+          <div className="admin-report-display">
+            <h4>Report: {currentReportType?.replace('_', ' ').toUpperCase()}</h4>
+            <div className="admin-report-data">
+              {currentReportType === "booking" && (
+                <div className="admin-report-details">
+                  <div className="admin-report-item">
+                    <span>Total Bookings:</span>
+                    <strong>{currentReportData.totalBookings || 0}</strong>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>By Status:</span>
+                    <div className="admin-report-nested">
+                      {Object.entries(currentReportData.byStatus || {}).map(([status, count]) => (
+                        <div key={status} className="admin-report-subitem">
+                          <span>{status}:</span>
+                          <strong>{count}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>By Category:</span>
+                    <div className="admin-report-nested">
+                      {Object.entries(currentReportData.byCategory || {}).map(([category, count]) => (
+                        <div key={category} className="admin-report-subitem">
+                          <span>{category}:</span>
+                          <strong>{count}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>Total Value:</span>
+                    <strong>₱{currentReportData.totalValue?.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong>
+                  </div>
+                </div>
+              )}
+              {currentReportType === "revenue" && (
+                <div className="admin-report-details">
+                  <div className="admin-report-item">
+                    <span>Total Revenue:</span>
+                    <strong>₱{currentReportData.totalRevenue?.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>Total Discounts:</span>
+                    <strong>₱{currentReportData.totalDiscounts?.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>Service Fees Collected:</span>
+                    <strong>₱{currentReportData.totalServiceFees?.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>Total Host Payouts:</span>
+                    <strong>₱{currentReportData.totalPayouts?.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>Platform Profit:</span>
+                    <strong>₱{currentReportData.platformProfit?.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong>
+                  </div>
+                </div>
+              )}
+              {currentReportType === "guest" && (
+                <div className="admin-report-details">
+                  <div className="admin-report-item">
+                    <span>Unique Guests:</span>
+                    <strong>{currentReportData.uniqueGuests || 0}</strong>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>Total Bookings:</span>
+                    <strong>{currentReportData.totalBookings || 0}</strong>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>Top Spenders:</span>
+                    <div className="admin-report-nested">
+                      {(currentReportData.topSpenders || []).slice(0, 5).map((guest, idx) => (
+                        <div key={idx} className="admin-report-subitem">
+                          <span>{guest.name || 'Guest'}</span>
+                          <strong>₱{guest.totalSpent?.toLocaleString('en-PH', { minimumFractionDigits: 2 })} ({guest.bookingCount} bookings)</strong>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+              {currentReportType === "payment" && (
+                <div className="admin-report-details">
+                  <div className="admin-report-item">
+                    <span>Total Transactions:</span>
+                    <strong>{currentReportData.totalTransactions || 0}</strong>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>Total Amount:</span>
+                    <strong>₱{currentReportData.totalAmount?.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong>
+                  </div>
+                  <div className="admin-report-item">
+                    <span>By Status:</span>
+                    <div className="admin-report-nested">
+                      {Object.entries(currentReportData.byStatus || {}).map(([status, data]) => (
+                        <div key={status} className="admin-report-subitem">
+                          <span>{status}: {data.count} transactions</span>
+                          <strong>₱{data.amount?.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+        
           <h4>Generated Reports</h4>
           {loadingReports ? (
             <div className="admin-bookings-empty">

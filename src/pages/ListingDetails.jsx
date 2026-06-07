@@ -1,6 +1,7 @@
 import { useState, useEffect } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import { collection, doc, getDoc, getDocs, query, where } from "firebase/firestore";
+import { loadBookings } from "../utils/bookingStorage";
 import { signOut } from "firebase/auth";
 import { auth, db } from "../firebase";
 import Navbar from "../components/Navbar";
@@ -123,7 +124,7 @@ function isDateInRange(value, startDate, endDate) {
   return startDate && endDate && value > startDate && value < endDate;
 }
 
-function CalendarMonth({ monthDate, checkInDate, checkOutDate, onSelectDate, onPrevMonth, onNextMonth }) {
+function CalendarMonth({ monthDate, checkInDate, checkOutDate, onSelectDate, onPrevMonth, onNextMonth, bookedDates = [] }) {
   const year = monthDate.getFullYear();
   const month = monthDate.getMonth();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
@@ -156,19 +157,29 @@ function CalendarMonth({ monthDate, checkInDate, checkOutDate, onSelectDate, onP
           cell.blank ? (
             <span key={cell.key} />
           ) : (
-            <button
-              key={cell.key}
-              type="button"
-              className={[
+            (() => {
+              const isBooked = bookedDates.includes(cell.value);
+              const classes = [
                 checkInDate === cell.value ? "check-in" : "",
                 checkOutDate === cell.value ? "check-out" : "",
-                isDateInRange(cell.value, checkInDate, checkOutDate) ? "range" : ""
-              ].filter(Boolean).join(" ")}
-              onClick={() => onSelectDate(cell.value)}
-              disabled={cell.value < todayValue}
-            >
-              {cell.day}
-            </button>
+                isDateInRange(cell.value, checkInDate, checkOutDate) ? "range" : "",
+                isBooked ? "booked" : ""
+              ].filter(Boolean).join(" ");
+
+              return (
+                <button
+                  key={cell.key}
+                  type="button"
+                  className={classes}
+                  onClick={() => !isBooked && onSelectDate(cell.value)}
+                  disabled={cell.value < todayValue || isBooked}
+                  title={isBooked ? "Date unavailable (booked)" : undefined}
+                  style={isBooked ? { background: '#f3f4f6', color: '#9ca3af', cursor: 'not-allowed', borderRadius: 8 } : undefined}
+                >
+                  {cell.day}
+                </button>
+              );
+            })()
           )
         ))}
       </div>
@@ -286,6 +297,7 @@ export default function ListingDetails() {
     const today = new Date();
     return new Date(today.getFullYear(), today.getMonth(), 1);
   });
+  const [bookedDates, setBookedDates] = useState([]);
   const canReserve = Boolean(checkInDate && checkOutDate);
 
   const handleBookingAction = () => {
@@ -299,6 +311,9 @@ export default function ListingDetails() {
           price: item.price,
           coverImage: galleryImages[0] || item.image || "",
           hostEmail: item.hostEmail,
+          hostId: item.hostId,
+          listingId: item.id,
+          listingCategory: item.type || item.selectedType || item.listingType || "Home",
           isPublished: !!item.hostId,
           origin: location.pathname,
           totalPrice: bookingSummary.total
@@ -464,6 +479,31 @@ export default function ListingDetails() {
       isMounted = false;
     };
   }, [item?.hostId]);
+
+  useEffect(() => {
+    // compute booked dates for this listing from local bookings
+    try {
+      const all = loadBookings();
+      const relevant = all.filter((b) => (b.listingId === item.id || b.listingTitle === item.title) && b.status === "CONFIRMED");
+      const dates = new Set();
+      relevant.forEach((b) => {
+        const start = b.checkInDate;
+        const end = b.checkOutDate;
+        if (!start || !end) return;
+        let cur = new Date(`${start}T00:00:00`);
+        const last = new Date(`${end}T00:00:00`);
+        while (cur <= last) {
+          const iso = cur.toISOString().slice(0, 10);
+          dates.add(iso);
+          cur.setDate(cur.getDate() + 1);
+        }
+      });
+      setBookedDates(Array.from(dates));
+    } catch (err) {
+      console.warn("Failed to compute booked dates", err);
+      setBookedDates([]);
+    }
+  }, [item]);
 
   if (!item) {
     if (dynamicListingLoading) {
@@ -799,6 +839,7 @@ export default function ListingDetails() {
                     onSelectDate={handleSelectDate}
                     onPrevMonth={handlePrevMonth}
                     onNextMonth={handleNextMonth}
+                    bookedDates={bookedDates}
                   />
                 </div>
                 <div style={{ marginTop: '24px', display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '16px' }}>

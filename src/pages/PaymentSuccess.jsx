@@ -34,6 +34,10 @@ export default function PaymentSuccess() {
   const statusColor = bookingStatus === "CONFIRMED" ? "#047857" : bookingStatus === "REJECTED" ? "#b91c1c" : "#166534";
   const statusBackground = bookingStatus === "CONFIRMED" ? "#d1fae5" : bookingStatus === "REJECTED" ? "#fee2e2" : "#ecfdf5";
   const paymentId = tx.paymentId || tx.orderID || "—";
+  const couponCode = booking.couponCode || tx.couponCode || null;
+  const couponAmount = Number(booking.couponAmount || tx.couponAmount || 0);
+  const serviceFeeAmount = Number(tx.serviceFeeAmount || booking.serviceFeeAmount || 0);
+  const hostPayoutAmount = Number(tx.hostPayoutAmount || booking.hostPayoutAmount || 0);
   const todayDate = new Date().toLocaleString();
   const pageTitle = bookingStatus === "CONFIRMED" ? "Booking confirmed!" : bookingStatus === "REJECTED" ? "Booking not approved" : "Payment received";
   const pageSubtitle = bookingStatus === "CONFIRMED"
@@ -159,6 +163,26 @@ export default function PaymentSuccess() {
                   <div style={{ color: '#6b7769' }}>Amount</div>
                   <div style={{ fontWeight: 800 }}>PHP {Number(tx.amount).toLocaleString()}</div>
                 </div>
+              </div>
+              {couponCode && (
+                <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between' }}>
+                  <div style={{ color: '#6b7769' }}>Discount code</div>
+                  <div style={{ fontWeight: 700 }}>{couponCode}</div>
+                </div>
+              )}
+              {couponAmount > 0 && (
+                <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between' }}>
+                  <div style={{ color: '#6b7769' }}>Discount amount</div>
+                  <div style={{ fontWeight: 700 }}>- PHP {couponAmount.toLocaleString()}</div>
+                </div>
+              )}
+              <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ color: '#6b7769' }}>Service fee</div>
+                <div style={{ fontWeight: 700 }}>PHP {serviceFeeAmount.toLocaleString()}</div>
+              </div>
+              <div style={{ marginTop: 8, display: 'flex', justifyContent: 'space-between' }}>
+                <div style={{ color: '#6b7769' }}>Host receives</div>
+                <div style={{ fontWeight: 700 }}>PHP {hostPayoutAmount.toLocaleString()}</div>
               </div>
 
             </aside>

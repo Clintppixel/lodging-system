@@ -26,8 +26,13 @@ export default function TransactionReceipt() {
 
   const booking = tx.booking || {};
   const bookingStatus = (booking.status || "PENDING APPROVAL").toUpperCase();
-  const subtotal = Number(tx.amount) || 0;
-  const serviceFee = Math.round(subtotal * 0.05 * 100) / 100; // 5%
+  const subtotal = Number(tx.amount) || Number(booking.totalAfterDiscount) || 0;
+  const originalTotal = Number(booking.originalTotal || subtotal);
+  const discountAmount = Number(tx.booking?.couponAmount || tx.couponAmount || 0);
+  const couponCode = tx.booking?.couponCode || tx.couponCode || null;
+  const serviceFee = Number(tx.serviceFeeAmount || booking.serviceFeeAmount || Math.round(subtotal * 0.1));
+  const serviceFeePercent = Number(tx.serviceFeePercent || booking.serviceFeePercent || 10);
+  const hostPayout = Number(tx.hostPayoutAmount || booking.hostPayoutAmount || Math.max(0, subtotal - serviceFee));
   const taxes = Math.round((subtotal + serviceFee) * 0.12 * 100) / 100; // 12% VAT
   const total = Math.round((subtotal + serviceFee + taxes) * 100) / 100;
 
@@ -90,13 +95,27 @@ export default function TransactionReceipt() {
               <div style={{ marginTop: 18 }}>
                 <h4 style={{ margin: '8px 0' }}>Payment summary</h4>
                 <div style={{ background: '#fafaf9', padding: 12, borderRadius: 8 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <div>Original total</div>
+                    <div>PHP {originalTotal.toLocaleString()}</div>
+                  </div>
+                  {discountAmount > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6 }}>
+                      <div>Discount{couponCode ? ` (${couponCode})` : ''}</div>
+                      <div>- PHP {discountAmount.toLocaleString()}</div>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6 }}>
                     <div>Subtotal</div>
                     <div>PHP {subtotal.toLocaleString()}</div>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6 }}>
-                    <div>Service fee (5%)</div>
+                    <div>Service fee ({serviceFeePercent}%)</div>
                     <div>PHP {serviceFee.toLocaleString()}</div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6 }}>
+                    <div>Host receives</div>
+                    <div>PHP {hostPayout.toLocaleString()}</div>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6 }}>
                     <div>Taxes (12%)</div>

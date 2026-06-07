@@ -5,6 +5,8 @@ import { auth } from "../firebase";
 import PaymentModal from "../components/PaymentModal";
 import { saveBooking } from "../utils/bookingStorage";
 import { sendGuestPaymentPendingEmail, sendHostNewBookingEmail } from "../utils/emailService";
+import { createPayment } from "../utils/paymentUtils";
+import { createServiceFee } from "../utils/serviceFeeUtils";
 
 function formatReadableDate(dateValue) {
   if (!dateValue) return "";
@@ -30,6 +32,8 @@ function ConfirmAndPay() {
     price = "",
     coverImage = "",
     hostEmail: stateHostEmail = null,
+    hostId: stateHostId = null,
+    listingId: stateListingId = null,
     isPublished = false
   } = state;
   const { origin = null, totalPrice: stateTotalPrice = null } = state;
@@ -85,6 +89,116 @@ function ConfirmAndPay() {
   const [phoneCountry, setPhoneCountry] = useState("Philippines (+63)");
   const [phoneNumber, setPhoneNumber] = useState("");
   const [phoneError, setPhoneError] = useState("");
+  const [couponCode, setCouponCode] = useState("");
+  const [appliedCoupon, setAppliedCoupon] = useState(null);
+  const [couponMessage, setCouponMessage] = useState("");
+
+  function getHostCoupons(hostId) {
+    if (hostId) {
+      try {
+        const raw = localStorage.getItem(`host-coupons-${hostId}`) || "[]";
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed : [];
+      } catch (error) {
+        return [];
+      }
+    }
+
+    try {
+      const allCoupons = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (typeof key === "string" && key.startsWith("host-coupons-")) {
+          const parsed = JSON.parse(localStorage.getItem(key) || "[]");
+          if (Array.isArray(parsed)) {
+            allCoupons.push(...parsed);
+          }
+        }
+      }
+      return allCoupons;
+    } catch (error) {
+      return [];
+    }
+  }
+
+  function findCouponByCode(code, hostId) {
+    const normalizedCode = (code || "").trim().toUpperCase();
+    const hostCoupons = getHostCoupons(hostId);
+    const matchedCoupon = hostCoupons.find((coupon) => coupon.code?.toUpperCase() === normalizedCode);
+    if (matchedCoupon) {
+      return matchedCoupon;
+    }
+
+    if (hostId) {
+      const allCoupons = getHostCoupons(null);
+      return allCoupons.find((coupon) => coupon.code?.toUpperCase() === normalizedCode) || null;
+    }
+
+    return null;
+  }
+
+  function isCouponValid(coupon) {
+    if (!coupon) return false;
+    if (!coupon.expiryDate) return true;
+    const today = new Date();
+    const expiry = new Date(`${coupon.expiryDate}T23:59:59`);
+    return expiry >= today;
+  }
+
+  const SERVICE_FEE_PERCENTAGE = 10;
+
+  function calculateDiscountedTotal(baseTotal, coupon) {
+    const amount = Number(baseTotal) || 0;
+    const discount = coupon && Number(coupon.discount) > 0 ? Number(coupon.discount) : 0;
+    const discountAmount = Math.round((amount * discount) / 100);
+    return {
+      total: Math.max(0, amount - discountAmount),
+      discountAmount,
+      discountPercent: discount
+    };
+  }
+
+  function calculateServiceFee(amount) {
+    const total = Number(amount) || 0;
+    const serviceFeeAmount = Math.round((total * SERVICE_FEE_PERCENTAGE) / 100);
+    return {
+      serviceFeePercent: SERVICE_FEE_PERCENTAGE,
+      serviceFeeAmount,
+      hostPayoutAmount: Math.max(0, total - serviceFeeAmount)
+    };
+  }
+
+  function handleApplyCoupon() {
+    const code = (couponCode || "").trim().toUpperCase();
+    if (!code) {
+      setCouponMessage("Enter a coupon code to apply.");
+      setAppliedCoupon(null);
+      return;
+    }
+
+    const matchedCoupon = findCouponByCode(code, stateHostId);
+
+    if (!matchedCoupon) {
+      setCouponMessage("Coupon code not found for this host.");
+      setAppliedCoupon(null);
+      return;
+    }
+
+    if (!isCouponValid(matchedCoupon)) {
+      setCouponMessage("This coupon has expired. Please choose a different code.");
+      setAppliedCoupon(null);
+      return;
+    }
+
+    setAppliedCoupon(matchedCoupon);
+    setCouponMessage(`Applied ${matchedCoupon.discount}% off with ${matchedCoupon.code}.`);
+  }
+
+  function handleRemoveCoupon() {
+    setCouponCode("");
+    setAppliedCoupon(null);
+    setCouponMessage("Coupon removed.");
+  }
 
   function handleStartCheckout() {
     setPhoneError("");
@@ -116,23 +230,37 @@ function ConfirmAndPay() {
       runtimeEnv.REACT_APP_HOST_EMAIL ||
       "host@stayvista-tagaytay.com";
 
+    const feeSummary = calculateServiceFee(discounted.total);
     const bookingRecord = {
       id: tx.id,
       bookingId: tx.bookingId || tx.id,
+      reservationId: tx.reservationId || tx.bookingId || tx.id,
+      guestId: auth.currentUser?.uid || "",
       guestName,
       guestEmail,
       phoneNumber,
-      listingTitle: tx.booking?.listingTitle || "Your reservation",
+      listingTitle: tx.booking?.listingTitle || listingTitle || "Your reservation",
       coverImage: tx.booking?.coverImage || coverImage || "",
-      checkInDate: tx.booking?.checkInDate || "",
-      checkOutDate: tx.booking?.checkOutDate || "",
-      guestCount: tx.booking?.guestCount || 1,
+      listingId: tx.booking?.listingId || stateListingId || null,
+      listingCategory: tx.booking?.listingCategory || state.listingCategory || state.selectedType || "Home",
+      checkInDate: tx.booking?.checkInDate || checkInDate || "",
+      checkOutDate: tx.booking?.checkOutDate || checkOutDate || "",
+      guestCount: tx.booking?.guestCount || guestCount || 1,
       amount: tx.amount || 0,
+      couponCode: appliedCoupon?.code || null,
+      couponDiscount: appliedCoupon?.discount ? Number(appliedCoupon.discount) : 0,
+      couponAmount: discounted.discountAmount || 0,
+      originalTotal: totalToShow,
+      totalAfterDiscount: discounted.total,
+      serviceFeePercent: feeSummary.serviceFeePercent,
+      serviceFeeAmount: feeSummary.serviceFeeAmount,
+      hostPayoutAmount: feeSummary.hostPayoutAmount,
       paymentStatus: tx.paymentStatus || "Completed",
       paymentDate: tx.paymentDate || new Date().toISOString(),
       status: "PENDING APPROVAL",
       createdAt: new Date().toISOString(),
-      hostEmail
+      hostEmail,
+      hostId: stateHostId || ""
     };
 
     saveBooking(bookingRecord);
@@ -146,6 +274,42 @@ function ConfirmAndPay() {
       console.error("Booking emails could not be sent:", emailError);
     }
 
+    try {
+      await createPayment({
+        bookingId: bookingRecord.bookingId,
+        type: "guest_payment",
+        userId: bookingRecord.guestId,
+        userName: bookingRecord.guestName,
+        userEmail: bookingRecord.guestEmail,
+        hostId: bookingRecord.hostId,
+        amount: bookingRecord.totalAfterDiscount,
+        currency: "PHP",
+        status: "pending",
+        paymentMethod: selectedPaymentMethod,
+        serviceFeeAmount: bookingRecord.serviceFeeAmount,
+        hostPayoutAmount: bookingRecord.hostPayoutAmount,
+      });
+    } catch (paymentError) {
+      console.error("Error recording payment:", paymentError);
+    }
+
+    try {
+      await createServiceFee({
+        bookingId: bookingRecord.bookingId,
+        hostId: bookingRecord.hostId,
+        approverHostId: bookingRecord.approverHostId || bookingRecord.hostId,
+        hostEmail: bookingRecord.hostEmail,
+        hostName: bookingRecord.hostEmail || "Host",
+        bookingAmount: bookingRecord.totalAfterDiscount,
+        amount: bookingRecord.serviceFeeAmount,
+        percentage: feeSummary.serviceFeePercent,
+        status: "pending",
+        paymentStatus: bookingRecord.paymentStatus
+      });
+    } catch (feeError) {
+      console.error("Error creating service fee record:", feeError);
+    }
+
     setShowPaymentModal(false);
     navigate("/payment-success", { state: { txId: tx.id } });
   }
@@ -155,13 +319,15 @@ function ConfirmAndPay() {
   const storedAvatar = auth.currentUser ? localStorage.getItem(`stayvista-profile-photo-${auth.currentUser.uid}`) : "";
   const profilePhotoURL = storedAvatar || auth.currentUser?.photoURL || "";
 
-  const totalToShow = stateTotalPrice ?? calculatedTotal;
+  const totalToShow = Number(stateTotalPrice ?? calculatedTotal) || 0;
+  const discounted = calculateDiscountedTotal(totalToShow, appliedCoupon);
 
   const isStep1Open = activeStep === 1;
   const isStep2Open = activeStep === 2;
   const isStep3Open = activeStep === 3;
 
   const formattedTotal = totalToShow ? formatAmount(totalToShow) : (price || "₱3,705.98");
+  const formattedDiscountedTotal = formatAmount(discounted.total);
 
   return (
     <div className="confirm-pay-page" style={{ minHeight: "100vh", padding: "32px", background: "#f6f9f4" }}>
@@ -408,7 +574,7 @@ function ConfirmAndPay() {
               <p style={{ margin: "8px 0 0", color: "#5f6f63" }}>Free cancellation before your stay.</p>
             </div>
           </div>
-              <div style={{ display: "grid", gap: "16px" }}>
+                      <div style={{ display: "grid", gap: "16px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <div>
                     <div style={{ color: "#5f6f63" }}>Dates</div>
@@ -457,12 +623,56 @@ function ConfirmAndPay() {
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <span style={{ color: "#5f6f63" }}>Price details</span>
-                  <span style={{ color: "#1f2f21", fontWeight: 600 }}>{totalToShow ? formatAmount(totalToShow) : (price || "PHP 3,705.98")}</span>
+                  <span style={{ color: "#1f2f21", fontWeight: 600 }}>{formattedTotal}</span>
                 </div>
+                <div style={{ padding: "18px 20px", borderRadius: "18px", border: "1px solid #e5e8df", background: "#f7faf4" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "12px", color: "#4f6d4b" }}>
+                    <span>Coupon</span>
+                    <span>{appliedCoupon ? `${appliedCoupon.discount}% off` : "Not applied"}</span>
+                  </div>
+                  <div style={{ display: "grid", gap: "12px" }}>
+                    <div style={{ display: "grid", gap: "10px" }}>
+                      <input
+                        type="text"
+                        value={couponCode}
+                        onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                        placeholder="Enter coupon code"
+                        style={{ width: "100%", padding: "14px 16px", borderRadius: "14px", border: "1px solid #d1d5db", background: "#fff", textTransform: "uppercase" }}
+                      />
+                      <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={handleApplyCoupon}
+                          style={{ padding: "12px 18px", borderRadius: "14px", border: "none", background: "#1f4729", color: "#fff", cursor: "pointer" }}
+                        >
+                          Apply
+                        </button>
+                        {appliedCoupon && (
+                          <button
+                            type="button"
+                            onClick={handleRemoveCoupon}
+                            style={{ padding: "12px 18px", borderRadius: "14px", border: "1px solid #d1d5db", background: "#fff", color: "#1f4729", cursor: "pointer" }}
+                          >
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {couponMessage && (
+                      <div style={{ color: appliedCoupon ? "#1f4729" : "#b91c1c", fontSize: "0.95rem" }}>{couponMessage}</div>
+                    )}
+                  </div>
+                </div>
+                {appliedCoupon && (
+                  <div style={{ display: "flex", justifyContent: "space-between", color: "#1f4729", fontWeight: 700 }}>
+                    <span>Discount</span>
+                    <span>-{formatAmount(discounted.discountAmount)}</span>
+                  </div>
+                )}
                 <hr style={{ borderColor: "#e5e8df" }} />
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontWeight: 700 }}>
                   <span>Total PHP</span>
-                  <span>{totalToShow ? formatAmount(totalToShow) : (price || "PHP 3,705.98")}</span>
+                  <span>{appliedCoupon ? formattedDiscountedTotal : formattedTotal}</span>
                 </div>
               </div>
         </aside>
@@ -504,7 +714,18 @@ function ConfirmAndPay() {
 
       {showPaymentModal && (
         <PaymentModal
-          booking={{ listingTitle, checkInDate, checkOutDate, guestCount, price: totalToShow || price, coverImage }}
+          booking={{
+            listingTitle,
+            checkInDate,
+            checkOutDate,
+            guestCount,
+            price: appliedCoupon ? discounted.total : totalToShow || price,
+            coverImage,
+            originalTotal: totalToShow,
+            couponCode: appliedCoupon?.code || null,
+            couponDiscount: appliedCoupon?.discount ? Number(appliedCoupon.discount) : 0,
+            couponAmount: discounted.discountAmount || 0
+          }}
           phoneNumber={phoneNumber}
           onClose={() => setShowPaymentModal(false)}
           onSuccess={handlePaymentSuccess}
